@@ -85,9 +85,20 @@ pricing pages, not in ADR-002]*):
 **Future backends (ADR-002):**
 - **Render free:** sleeps after 15 min idle; cold start ≈ 1 min; 750 instance-hours a
   month, enough to keep one service awake (720 h) but not two.
-  - At 100 visits/day the average gap between visits is ≈ 14 min, right at the sleep
-    threshold. Visits are bursty, so most would find the backend asleep. Low traffic is
-    the worst case for a sleeping backend, not the best.
+  - **How often would a visit find it asleep?** This is a model, not a measurement.
+    Treat visits as a Poisson process: independent, at a steady average rate. Then
+    the gap before each visit is exponentially distributed.
+    - Average gap: 1,440 min/day ÷ 100 visits/day = 14.4 min.
+    - P(gap > 15 min) = e^(−15 / 14.4) = e^(−1.04) ≈ 0.35.
+    - So **about a third of visits** (≈ 35 a day) would wait about a minute for a cold
+      start.
+  - **Where the model is wrong:** real visits cluster by time of day. Daytime gaps are
+    shorter than average, so fewer daytime visits would be cold. The long overnight
+    gap makes the first visit of each morning cold almost every time. The 35% is a
+    rough figure that shows the size of the problem.
+  - **What it means:** even the model's "only a third" means dozens of one-minute
+    waits a day. At low traffic a sleeping backend is at its worst, which is why
+    ADR-002 says the frontend must never wait on one.
 - **Neon free:** 1 GB per project; writes fail at the limit rather than bill.
   - The logbook at 2% of 100 visits ≈ 2 writes/day × 300 B ≈ 0.2 MB/year, so storage
     is irrelevant. Spam is the real risk.
@@ -122,7 +133,10 @@ pricing pages, not in ADR-002]*):
     3. Paint N strokes sampled from it.
     4. Redraw the glow layer.
   - `StrokeBudget` adjusts N: down 8% when the stroke pass took over 12 ms, up 4% when
-    it took under 6 ms, within 300 to a 900–1800 ceiling set by screen area.
+    it took under 6 ms, within 300 to a 900–1800 ceiling set by screen area
+    *[verified: strokes.ts]*. It backs off fast and recovers slowly, like TCP
+    congestion control. Unlike TCP's AIMD (additive increase, multiplicative
+    decrease), it is multiplicative both ways.
   - The loop sleeps when the hero is off screen, the tab is hidden, or motion is paused.
   - While paused, stills are painted off screen in ≈ 8 ms slices and swapped in whole
     (ADR-008).
@@ -169,7 +183,7 @@ routes are nouns. The planned `/work/[slug]` fits that.
 |---|---|---|
 | APIs and communication | Static HTML from a CDN; no runtime API | **Yes.** At 0.015 req/s nothing needs a server. |
 | Data model | TypeScript modules; written only at deploy (read:write effectively ∞) | **Yes.** It's 3 records, written by one author through PRs, and the compiler validates them. SQL or NoSQL would be over-engineering. |
-| Scaling | CDN, so horizontal by default. Rendering is done by each visitor's device, so the server-side cost of the hero is zero | **Yes** on the server side. The real scaling axis is **device speed**, handled by `StrokeBudget` (an adaptive load-shedding controller) and the DPR cap. |
+| Scaling | CDN, so horizontal by default. Rendering is done by each visitor's device, so the server-side cost of the hero is zero | **Yes** on the server side. The real scaling axis is **device speed**, handled by `StrokeBudget` (a feedback controller that sheds load: it backs off fast and recovers slowly, like TCP congestion control, but multiplicative both ways) and the DPR cap. |
 | Reliability | **Graceful paths:** no 2D context → `createPainter` returns `null` → dark hero with readable text *[verified: engine.ts:117]*; HTML readable without JS; `display: swap` fonts. **Gaps:** no error boundary (no `error.tsx`, no `global-error.tsx`) *[verified: src/app]*; no monitoring; Vercel deploys main without waiting for CI; CI and Vercel Node versions aren't pinned (no `engines`, no `.nvmrc`) *[verified: package.json]* | **Partly.** Graceful degradation is good. Failures are neither isolated nor visible. |
 | Async processing | Still painted in slices with `scheduler.yield()` (`MessageChannel` fallback); the loop sleeps when it isn't needed; artwork computed at build time | **Yes.** Moving the per-frame work to a Worker with `OffscreenCanvas` is not needed while the budget holds 12 ms (agree with ADR-008's deferral). |
 | Search and ranking | Title and description metadata only *[verified: layout.tsx]* | **Not relevant** for 3 projects. What matters is a good link preview when a recruiter shares the URL: #14 (Open Graph image). A sitemap for a one-page site is not needed. |
@@ -242,8 +256,8 @@ scheduled job, served from Aurora's CDN, never from a sleeping Render service.
    identity.
 
 **Why not the alternatives:**
-- **Client calls Aurora's Spring Boot API per visit:** most visits would hit a cold
-  start of about 1 minute (see the back-of-envelope).
+- **Client calls Aurora's Spring Boot API per visit:** about a third of visits would
+  wait about a minute for a cold start (a Poisson model; see the back-of-envelope).
 - **Server Component with `'use cache'` + `cacheLife('hours')`:** puts the portfolio's
   build and revalidation on Aurora's critical path, turns `/` from pure static into a
   revalidated page with function invocations, and a caught failure would be cached as
@@ -321,7 +335,7 @@ painting" are counted in frames (90 and 110), so at 10 fps they take 9 s and 11 
 | Painter throws mid-frame | The loop stops; the painting freezes; the page works | Acceptable. Visible only if monitoring is added |
 | A painted still fails | Lanterns added while paused never appear | Catch the failure, clear `still`, flush pending lanterns |
 | Slow device (10×) | Budget falls from 1,100 to its 300 floor in ≈ 16 frames; lower fps; reveal stretches | Accept; consider time-based reveal and filled thresholds; add a perf smoke run |
-| Large screen memory | At 2560×1440 (DPR cap 1.5) each canvas is ≈ 33 MB: 2 visible, +1 during a resize, +1 for a still. Caching two more stills (#27) adds ≈ 66 MB | Size #27 with DPR 1.5, not 2 (the cap) |
+| Large screen memory | The effective DPR is min(devicePixelRatio, 1.5) *[verified: layout.ts `MAX_DPR`]*. At 2560×1440, one canvas is ≈ 15 MB at DPR 1 (2560 × 1440 × 4 B) and ≈ 33 MB on a high-DPI screen at the 1.5 cap (3840 × 2160 × 4 B), the worst case. At the peak there are 4 such canvases (2 visible, +1 copy during a resize, +1 still): ≈ 59 MB at DPR 1, ≈ 133 MB at the cap. Caching two more stills (#27) adds ≈ 30 MB or ≈ 66 MB | Size #27 with both figures; any DPR above 1.5 costs the same as 1.5 |
 | No 2D context | Dark hero, readable text | Already handled *[verified]* |
 | JavaScript fails to load | Text, links, and inline nav work; hero is dark; buttons do nothing | Accept |
 | Vercel outage | Site down | Accept; nothing in this repo can help |
@@ -329,6 +343,17 @@ painting" are counted in frames (90 and 110), so at 10 fps they take 9 s and 11 
 | Broken merge on main | A failed Vercel build keeps the last deploy *[inferred]*; a bad build that succeeds goes live | Strict status checks; Vercel instant rollback |
 | CI and Vercel on different Node versions | Passes one, fails the other | Pin with `engines` and `.nvmrc` |
 | Palette or layout change lowers contrast | Text unreadable in some mode or size | `measure:hero` (manual today); add a CI subset |
-| Drive file unshared or deleted | Recruiter sees a sign-in or "request access" page | Scheduled check that the link doesn't redirect to sign-in; ADR for the dependency |
+| Drive file unshared or deleted | Recruiter sees a sign-in or "request access" page | After each upload, open the link in a private window (README, "Updating the resume"); ADR for the dependency. A scheduled check was rejected: see below |
 | Kp feed down, slow, stale, or malformed (future) | Default aurora; no error shown | Timeout, validation, and freshness rule above |
 | Logbook backend asleep (future) | Write lands about 1 min later | Optimistic lantern, background retry |
+
+**Why no scheduled check for the resume link.** A weekly workflow that fetched
+`SITE.resume` and failed on a redirect to sign-in was considered and rejected:
+- **The link only changes when I change it.** A version upload keeps the file ID, and
+  the sharing setting only changes by hand. The right moment to check is right after
+  an upload, which is a step in the README.
+- **GitHub disables scheduled workflows after 60 days without repo activity**
+  *[inferred: GitHub Actions docs]*. Quiet periods are exactly when nobody would notice
+  the check had stopped.
+- **Google may flag automated requests** to Drive and answer with a CAPTCHA or
+  rate-limit page. The check could then fail on its own traffic, or wrongly pass.

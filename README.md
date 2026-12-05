@@ -78,10 +78,11 @@ To publish a new version:
 1. In Google Drive, right-click the resume and choose **Manage versions** (under
    **File information** in newer versions of Drive).
 2. Choose **Upload new version** and pick the new PDF.
+3. Open the link in a private window to confirm it's still public: it should open
+   without signing in.
 
 The file keeps its ID, so the link stays the same and the site needs no commit or
-deploy. Only people with edit access can see earlier versions. Afterward, open the
-link in a private window to check that it still opens without signing in.
+deploy. Only people with edit access can see earlier versions.
 
 The PDF is compiled from LaTeX, so it isn't a tagged PDF: it has no tags for
 headings or reading order, and screen readers get only its text, in the order the
