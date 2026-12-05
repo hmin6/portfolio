@@ -2,7 +2,36 @@ import About from "@/components/about/About";
 import Collection from "@/components/collection/Collection";
 import PaintedHero from "@/components/painter/PaintedHero";
 import { pillEdge } from "@/components/painter/pill";
+import type { Metadata } from "next";
+import { SHARED_OPEN_GRAPH } from "./metadata";
 import { SITE } from "./site";
+
+/*
+ * The home page's own metadata; the title and description come from the
+ * layout. The canonical URL tells search engines this is the one address
+ * for the page, so a copy served from a deploy-specific vercel.app URL
+ * counts as the same page instead of a duplicate. (Relative URLs become
+ * absolute through the layout's metadataBase.)
+ */
+export const metadata: Metadata = {
+  alternates: { canonical: "/" },
+  openGraph: { ...SHARED_OPEN_GRAPH, url: "/" },
+};
+
+/**
+ * Structured data (JSON-LD) describing who this site is about. Search
+ * engines read it to connect this site, GitHub, and LinkedIn as one person.
+ * Public facts only, all already on the page: no email, phone, or address.
+ */
+const PERSON_JSON_LD = {
+  "@context": "https://schema.org",
+  "@type": "Person",
+  name: SITE.name,
+  url: SITE.url,
+  sameAs: [SITE.github, SITE.linkedin],
+  affiliation: { "@type": "CollegeOrUniversity", name: "Queens College" },
+  knowsAbout: ["Backend development", "Spring Boot", "PostgreSQL", "Python", "Data science", "Machine learning"],
+};
 
 // The page stays a Server Component. PaintedHero is a Client Component, and
 // the heading and intro are passed to it as children, so they are rendered
@@ -12,6 +41,16 @@ import { SITE } from "./site";
 export default function Home() {
   return (
     <>
+      {/*
+        A plain <script>, not next/script: this is data, not code to run.
+        JSON.stringify doesn't escape "<", so a value containing
+        "</script>" could end the tag early; replacing "<" with its
+        Unicode escape rules that out (the Next.js JSON-LD guide's advice).
+      */}
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(PERSON_JSON_LD).replace(/</g, "\\u003c") }}
+      />
       <PaintedHero titleId="hero-title">
         {/* 9vw (at least 52px, at most 112px) as before, but never more than
             15% of the screen's height, so the name fits on a phone in

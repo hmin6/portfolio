@@ -5,7 +5,20 @@
 
 export const SITE = {
   name: "Harrison Min",
-  email: "harrisonmin123@gmail.com",
+  /**
+   * The production address. Metadata, robots.txt, the sitemap, and the
+   * JSON-LD build absolute URLs from it, so shared links and search results
+   * always point here, even when the page was built for a preview deploy.
+   */
+  url: "https://harrisonmin.vercel.app",
+  /**
+   * The search-result and link-preview description. Written for a recruiter:
+   * the first sentence stands alone if Google cuts the rest (~155 chars).
+   * Facts only, and Aurora is "building", not built.
+   */
+  description:
+    "CS & Math student at Queens College seeking backend (Spring Boot, PostgreSQL) and data science internships. Building Aurora, a self-scoring aurora forecast.",
+  email:"harrisonmin123@gmail.com",
   github: "https://github.com/hmin6",
   linkedin: "https://www.linkedin.com/in/harrisonmin",
   /**
