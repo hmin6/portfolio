@@ -14,7 +14,7 @@ canal under the aurora, painted live in your browser one brushstroke at a time.
   lantern, to set a lantern drifting.
 - **Reduced motion gets a still painting.** With `prefers-reduced-motion` or the
   Pause motion button, the painting is drawn off screen in small chunks and
-  swapped in finished, so nothing moves. No pre-rendered image ships.
+  swapped in finished, so nothing moves. The page loads no pre-rendered image.
 - **Text contrast is measured, not guessed.** A headless-browser script checks
   the text against every pixel of the painting behind it. Every line of hero text
   meets WCAG AA's 4.5:1 in all three modes at seven screen sizes; the measured
@@ -62,9 +62,42 @@ npm run measure:hero             # terminal 2
 It prints a summary that marks with `*` any value below the bars in ADR-007
 (4.5:1 for text, 3:1 for focus rings and edges), and saves screenshots and a
 JSON report to `hero-measurements/` (git-ignored). Optional flags (`--still`,
-`--page`, `--rotation`, `--perf`, and `--readme-shot` to retake the screenshot
-above) are documented at the top of
+`--page`, `--rotation`, `--perf`, `--readme-shot` to retake the screenshot
+above, and `--og-image`, below) are documented at the top of
 [`scripts/measure-hero.mjs`](scripts/measure-hero.mjs).
+
+## Updating the social preview image
+
+When the site's link is shared on LinkedIn, Slack, or elsewhere, the preview
+card shows [`src/app/opengraph-image.jpg`](src/app/opengraph-image.jpg): the
+Night painting with my name, role, and stack. It's a captured still, so it
+doesn't update itself
+([ADR-011](docs/decisions/011-social-preview-image.md)). Remake it after
+changing the Night painting, or after changing the title or intro (also
+change `OG_TEXT` in the script to match):
+
+```bash
+npm run build && npm run start          # terminal 1
+npm run measure:hero -- --og-image      # terminal 2
+```
+
+The script saves the image only if every line of text passes 4.5:1 contrast
+against the painting behind it and the JPEG is at most 150 KB. Otherwise it
+saves nothing, leaves the rejected image in `hero-measurements/`, and exits
+with an error; run it again for a new painting. Each run paints different
+brushstrokes, so look at the new image before committing it. Its alt text is
+in `src/app/opengraph-image.alt.txt`.
+
+After it's deployed, paste the site's link into LinkedIn's
+[Post Inspector](https://www.linkedin.com/post-inspector/) to check the card
+and refresh LinkedIn's cached copy.
+
+## Updating the icons
+
+The tab icon, `favicon.ico`, and the iPhone home-screen icon are all made from
+one design in [`scripts/make-icons.mjs`](scripts/make-icons.mjs). After
+changing it, run `npm run make:icons` and commit the three files it writes to
+`src/app/`.
 
 ## Updating the resume
 
@@ -110,6 +143,7 @@ viewer guesses.
   - [ADR-008: Still frames painted off screen, not a pre-rendered image](docs/decisions/008-still-frames-painted-off-screen.md)
   - [ADR-009: Site header above the painting, and Pause motion as a site-wide setting](docs/decisions/009-site-header-and-site-wide-motion.md)
   - [ADR-010: Collection artwork as SVG drawn on the server, and kind from status](docs/decisions/010-collection-artwork-and-project-kinds.md)
+  - [ADR-011: Social preview image captured from the painted hero](docs/decisions/011-social-preview-image.md)
 - I use Claude Code as a development tool. I plan each change in an issue,
   review every diff, and test it by hand. The ADRs and devlog record the
   decisions and what I learned.
@@ -117,12 +151,14 @@ viewer guesses.
 ## Project structure
 
 ```
-src/app/                    pages, layout, global styles; site.ts and projects.ts hold the content
+src/app/                    pages, layout, global styles; site.ts and projects.ts hold the content;
+                            metadata, robots, sitemap, the preview image, and the icons
 src/components/painter/     the hero's brushstroke renderer (engine, scene, strokes, stills, lanterns)
 src/components/collection/  the Collection and its server-drawn SVG artwork
 src/components/layout/      header, nav, footer, string dividers
 src/components/about/       the About section
-scripts/                    measure-hero.mjs, the headless-browser hero checks
+scripts/                    measure-hero.mjs, the headless-browser hero checks (and the preview image);
+                            make-icons.mjs, the icons
 docs/decisions/             architecture decision records (ADRs)
 docs/devlog/                one entry per issue
 reference/                  painted-canal.html, the original prototype
