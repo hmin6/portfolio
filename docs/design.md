@@ -1,6 +1,6 @@
 # System design: harrisonmin.vercel.app
 
-Date: 2026-12-05 · Reviewed at commit `dbaab18` (main, after #40)
+Date: 2026-12-05 · Reviewed at commit `dbaab18` (main, after #40) · Updated for #14 (discovery: metadata, preview image, icons, robots, sitemap)
 
 This document describes the portfolio as a system: what it is today ("as-is"), what it
 should become for v1 and the first runtime dependency ("target"), and the decisions
@@ -30,6 +30,7 @@ API. *[inferred]* means reasoned from docs or platform behavior and not tested h
 | F6 | Custom 404 page (#16) | v1, committed |
 | F7 | Hero aurora intensity driven by Aurora's live Kp and forecast | Future runtime dependency |
 | F8 | Logbook: a guestbook where each signature floats a lantern | Possible, not committed |
+| F9 | Discovery (#14): title and description, canonical URL, Open Graph and Twitter card with a preview image captured from the hero (ADR-011), icons, `robots.txt`, `sitemap.xml`, JSON-LD Person | Built *[verified: build output, rendered `<head>`]* |
 
 ### Non-functional
 
@@ -41,7 +42,7 @@ API. *[inferred]* means reasoned from docs or platform behavior and not tested h
 | Touch targets | ≥ 44px | `min-h-11`/`min-h-12` *[verified: PaintedHero.tsx, page.tsx]* |
 | Reduced motion | No intermediate frame ever reaches the screen; 0 loops while paused | Still ready 0.24 s desktop, 0.31 s phone, 0.71 s phone at 4× CPU *[verified: ADR-008]* |
 | Frame budget | Stroke pass 6–12 ms of a 16.7 ms frame; 300–1800 strokes; DPR capped at 1.5; still slices ≈ 8 ms, no long task (>50 ms) from painting | Controller in code *[verified: strokes.ts `StrokeBudget`, layout.ts `MAX_DPR`]* |
-| Page weight, first visit | Proposed: ≤ 500 KB compressed, JS ≤ 200 KB gzip | ≈ 390 KB: HTML 62 KB, CSS 7.5 KB, JS 190 KB (8 files), fonts 116 KB (2 preloaded), favicon 15 KB *[verified: local build]* |
+| Page weight, first visit | Proposed: ≤ 500 KB compressed, JS ≤ 200 KB gzip | ≈ 390 KB: HTML 62 KB, CSS 7.5 KB, JS 190 KB (8 files), fonts 116 KB (2 preloaded), favicon 15 KB *[verified: local build]*. Since #14 the icons are `icon.svg` 1.3 KB and `favicon.ico` 1.6 KB; the preview image (101 KB) is fetched only by link-preview crawlers, not visitors |
 | Core Web Vitals (mobile, p75) | Proposed from #16's "Lighthouse ≥ 90": LCP ≤ 2.5 s, CLS ≤ 0.1, INP ≤ 200 ms | Not measured in the field; Speed Insights is off. The LCP element is probably the server-rendered `<h1>`, since a canvas isn't an LCP candidate *[inferred]* |
 | Availability | As available as Vercel's CDN; no origin server to fail | No monitoring |
 | Freshness | Content: live within minutes of a merge. Resume: immediate (Drive "Manage versions", no deploy). Future Kp: tolerate data up to 6 h old | Local build ≈ 5 s *[verified]*; Vercel build time *[unknown]* |
@@ -111,7 +112,9 @@ pricing pages, not in ADR-002]*):
 
 - **Rendering.**
   - **Routes:** `/` and the default `/_not-found`, both prerendered at build time
-    (`○ Static`) *[verified: build output]*. There are no API routes, route handlers,
+    (`○ Static`) *[verified: build output]*. Since #14, also the metadata files
+    `/robots.txt`, `/sitemap.xml`, `/opengraph-image.jpg`, `/icon.svg`, and
+    `/apple-icon.png`, all static too. There are no API routes, other route handlers,
     server actions, or middleware.
   - **Server Components:** layout, page, header, footer, Collection (with SVG artwork
     drawn from a seeded RNG, ADR-010), About.
@@ -169,7 +172,9 @@ There is no write path: visitors submit nothing, and nothing is stored.
 |---|---|---|---|
 | `GET /` | none | 200 `text/html`, static | The RSC payload is inlined. The SVG artwork is sent twice (ADR-010) |
 | `GET /_next/static/*` | none | 200, content-hashed JS, CSS, fonts | Immutable; cached by browsers and the CDN *[inferred]* |
-| `GET /favicon.ico` | none | 200 | |
+| `GET /favicon.ico`, `/icon.svg`, `/apple-icon.png` | none | 200, static | Made by `scripts/make-icons.mjs` (#14). Linked with a content hash in the URL |
+| `GET /opengraph-image.jpg` | none | 200 `image/jpeg`, 1200×630, static | The link-preview image (ADR-011). Its URL in `og:image` carries a content hash, so a new image busts preview caches |
+| `GET /robots.txt`, `/sitemap.xml` | none | 200, static | Generated from `SITE.url` and `PROJECTS` (#14). Preview deploys also send `X-Robots-Tag: noindex` and sit behind Vercel's login *[verified: curl on a preview URL]* |
 | `GET /<anything else>` | none | 404, the default Next.js page | |
 | `/#collection`, `/#about`, `/#contact` | none | No request: in-page scroll | Same-page clicks are handled in `onNavigate` (devlog #7) |
 | External: `drive.google.com/file/d/<id>/view` | none | Drive's viewer page, not the raw PDF | If sharing changes, Drive shows a sign-in or "request access" page, not a 404 |
@@ -186,7 +191,7 @@ routes are nouns. The planned `/work/[slug]` fits that.
 | Scaling | CDN, so horizontal by default. Rendering is done by each visitor's device, so the server-side cost of the hero is zero | **Yes** on the server side. The real scaling axis is **device speed**, handled by `StrokeBudget` (a feedback controller that sheds load: it backs off fast and recovers slowly, like TCP congestion control, but multiplicative both ways) and the DPR cap. |
 | Reliability | **Graceful paths:** no 2D context → `createPainter` returns `null` → dark hero with readable text *[verified: engine.ts:117]*; HTML readable without JS; `display: swap` fonts. **Gaps:** no error boundary (no `error.tsx`, no `global-error.tsx`) *[verified: src/app]*; no monitoring; Vercel deploys main without waiting for CI; CI and Vercel Node versions aren't pinned (no `engines`, no `.nvmrc`) *[verified: package.json]* | **Partly.** Graceful degradation is good. Failures are neither isolated nor visible. |
 | Async processing | Still painted in slices with `scheduler.yield()` (`MessageChannel` fallback); the loop sleeps when it isn't needed; artwork computed at build time | **Yes.** Moving the per-frame work to a Worker with `OffscreenCanvas` is not needed while the budget holds 12 ms (agree with ADR-008's deferral). |
-| Search and ranking | Title and description metadata only *[verified: layout.tsx]* | **Not relevant** for 3 projects. What matters is a good link preview when a recruiter shares the URL: #14 (Open Graph image). A sitemap for a one-page site is not needed. |
+| Search and ranking | Since #14: title template, description, canonical, Open Graph and Twitter card with a preview image, JSON-LD Person, `robots.txt`, and `sitemap.xml` *[verified: rendered `<head>`]* | **Ranking isn't relevant** for 3 projects; what matters is a good link preview when a recruiter shares the URL (ADR-011). The sitemap adds little for one page, but it costs nothing and lists `/work/<slug>` pages from `PROJECTS` automatically once #10 adds them. |
 
 ---
 
@@ -308,6 +313,7 @@ Sketch only, to show it fits:
 | Resume on Google Drive | PDF in `public/` | Private version history, updates without a deploy. **Cost:** a third party, and a permission change fails silently (a 200 sign-in page, not a 404) | **New ADR** (only in devlog #13 today) |
 | Vercel builds on its own; CI gates PRs | Deploy only from CI; Vercel waits for checks | Vercel's own `next build` is the same gate as CI's build, so the only ungated check is lint. The real gap is semantic merge conflicts, closed by strict status checks | **New ADR, or an update to ADR-005** |
 | No analytics or monitoring | Speed Insights, error reporting | Privacy and simplicity; the cost is that client crashes on unknown devices are invisible | **New ADR** (deliberate, so record it) |
+| Preview image captured from the hero as a static JPEG, with a contrast and size check | Drawn in code with `next/og`; the painting plus text via `next/og` (PNG, 1.19 MB) | Looks like the site, ≈ 100 KB, no fonts or image code in the build. **Cost:** re-run `--og-image` when the painting or text changes | ADR-011 |
 | Kp feed as a static snapshot, fetched by the client | Per-visit API call; `'use cache'` on the server | See [Target](#future-runtime-dependency-auroras-kp-feed-f7) | **New ADR** when built |
 
 I agree with every existing ADR. The only change I'd ask for is recording the measured

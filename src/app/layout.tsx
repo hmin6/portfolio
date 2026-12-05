@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { Fraunces, Inter } from "next/font/google";
 import SiteFooter from "@/components/layout/SiteFooter";
 import SiteHeader from "@/components/layout/SiteHeader";
+import { SHARED_OPEN_GRAPH } from "./metadata";
+import { SITE } from "./site";
 import "./globals.css";
 
 // next/font downloads these at build time and serves them from this site,
@@ -22,10 +24,30 @@ const inter = Inter({
   display: "swap",
 });
 
+/*
+ * Site-wide metadata. Every page inherits it, so nothing page-specific goes
+ * here: the canonical URL is set by each page (a canonical set here would make
+ * every page, e.g. /work/aurora, claim to be the home page).
+ *
+ * The social preview image and the icons aren't listed: Next finds
+ * opengraph-image.jpg, icon.svg, apple-icon.png, and favicon.ico in this
+ * folder and writes their tags itself.
+ */
 export const metadata: Metadata = {
-  title: "Harrison Min",
-  description:
-    "Portfolio of Harrison Min, focused on backend (Spring Boot, PostgreSQL) and data science.",
+  // Turns relative URLs in metadata (the canonical, the preview image) into
+  // absolute ones, which link previews and search engines require.
+  metadataBase: new URL(SITE.url),
+  title: {
+    // The home page's title. Other pages set a short title, and the template
+    // adds the name: "Aurora" becomes "Aurora | Harrison Min".
+    default: "Harrison Min | Backend and data science",
+    template: "%s | Harrison Min",
+  },
+  description: SITE.description,
+  openGraph: SHARED_OPEN_GRAPH,
+  // The large-image card. Next copies the title, description, and image into
+  // the twitter:* tags from Open Graph.
+  twitter: { card: "summary_large_image" },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

@@ -28,6 +28,10 @@
  *   --readme-shot    only retake the README's screenshot (#32): the Night hero
  *                    at 1440×900 as a finished still, saved to
  *                    docs/images/hero-night.webp, then exit
+ *   --og-image       only remake the social preview image (#14): the Night
+ *                    still at 1200×630 with large text, saved to
+ *                    src/app/opengraph-image.jpg if every line passes 4.5:1
+ *                    and the file is at most 150 KB, then exit (code 1 if not)
  *
  * Output goes to hero-measurements/ (git-ignored): one screenshot per viewport
  * and mode, rotation frames, and <label>-report.json. A summary is printed at
@@ -74,6 +78,7 @@ const { values: args } = parseArgs({
     still: { type: "boolean", default: false },
     page: { type: "boolean", default: false },
     "readme-shot": { type: "boolean", default: false },
+    "og-image": { type: "boolean", default: false },
   },
 });
 
@@ -1001,6 +1006,164 @@ async function readmeShot(cdp) {
   return bytes.length;
 }
 
+/**
+ * The social preview image (#14, ADR-011): what LinkedIn, Slack, and others
+ * show when someone shares the site's link. It's the finished Night still at
+ * 1200×630 with the hero's own text and controls hidden, and larger text drawn
+ * over it, so it stays readable as a small thumbnail in a feed.
+ *
+ * The text is added in the browser, in the fonts the page already loaded, so
+ * no font files need to be committed. Before saving, each line of text is
+ * measured the same way as the hero's (ANALYZE): the lightest 1% of pixels
+ * behind it must reach 4.5:1 (ADR-007). If a line misses the bar, or the JPEG
+ * is over OG_MAX_BYTES, nothing is saved: the rejected image goes to
+ * hero-measurements/ and the script exits with code 1.
+ *
+ * Re-run it after changing the Night painting or the text below. Keep the
+ * text in step with the site's title and intro (layout.tsx, page.tsx).
+ */
+const OG_IMAGE = "src/app/opengraph-image.jpg";
+const OG_WIDTH = 1200;
+const OG_HEIGHT = 630;
+/**
+ * LinkedIn accepts up to 5 MB, but some apps (WhatsApp, reportedly) skip
+ * previews over a few hundred KB, and smaller is faster for every crawler.
+ */
+const OG_MAX_BYTES = 150 * 1024;
+const OG_TEXT = {
+  name: "Harrison Min",
+  role: "Backend and data science",
+  stack: "Spring Boot · PostgreSQL · Python",
+};
+
+/**
+ * Hides the hero's text and controls (everything in the hero that isn't a
+ * canvas or a decorative layer) and adds the preview's text over the
+ * painting. Called as OG_OVERLAY(text).
+ *
+ * Sizes are for a 1200 px image that is often shown at 400–550 px wide, about
+ * a third of full size: the name at 128 px shows at about 43 px, the role at
+ * 46 px shows at about 15 px, and the stack at 36 px at about 12 px.
+ *
+ * Without a scrim the name fails badly (lightest 1% at 1.1:1, measured in
+ * #14): the bright aurora and water run behind it. A scrim over the whole
+ * left half passes but hides the left building and sky. So the scrim is
+ * attached to the text, like the hero's (ADR-007): a soft oval at 0.9
+ * opacity. Measured: the name's p1 was 7.2 at 0.8, 8.8 at 0.9, and 10.8 at
+ * 1. The strokes are random, so each capture differs a little; 0.9 leaves
+ * room for that, and the check below catches a capture that misses anyway.
+ */
+const OG_OVERLAY = String.raw`(text) => {
+  const hero = document.querySelector("[aria-labelledby=hero-title]");
+  const hide = document.createElement("style");
+  // #__og is excluded because it joins the hero as a child too.
+  hide.textContent = '[aria-labelledby=hero-title] > :not(canvas, [aria-hidden="true"], #__og) { visibility: hidden !important }';
+  document.head.append(hide);
+
+  const root = document.createElement("div");
+  root.id = "__og";
+  root.style.cssText = "position:absolute; inset:0; z-index:20; pointer-events:none";
+  root.innerHTML = [
+    '<div style="position:absolute; left:72px; bottom:60px; z-index:0; display:flex; flex-direction:column; align-items:flex-start; gap:22px">',
+    // The scrim, attached to the text like the hero's (ADR-007): the same
+    // soft oval of the deep color, reaching well past the text so its edge
+    // fades out over the painting instead of making a box.
+    '  <div style="position:absolute; inset:-110px -200px -90px -160px; z-index:-1; opacity:0.9;',
+    '    background:radial-gradient(closest-side, var(--color-deep) 55%, rgb(5 8 26 / 0.5) 78%, transparent)"></div>',
+    '  <div data-og-line style="font-family:var(--font-heading); font-weight:400; font-size:128px; line-height:0.95; letter-spacing:-0.02em; color:var(--color-starlight)"></div>',
+    // The string divider's own curve (StringDivider.tsx), shorter.
+    '  <svg width="420" height="16" viewBox="0 0 1000 12" preserveAspectRatio="none" aria-hidden="true">',
+    '    <path d="M0 6 Q125 3 250 6 T500 6 T750 6 T1000 6" fill="none" stroke="var(--color-brass)" stroke-width="2.5" vector-effect="non-scaling-stroke" stroke-linecap="round"/>',
+    '  </svg>',
+    '  <div data-og-line style="font-family:var(--font-sans); font-weight:600; font-size:46px; line-height:1.2; color:var(--color-starlight)"></div>',
+    '  <div data-og-line style="font-family:var(--font-sans); font-weight:400; font-size:36px; line-height:1.2; color:var(--color-haze)"></div>',
+    '</div>',
+  ].join("");
+  const [name, role, stack] = root.querySelectorAll("[data-og-line]");
+  name.textContent = text.name;
+  role.textContent = text.role;
+  stack.textContent = text.stack;
+  hero.append(root);
+}`;
+
+/**
+ * Measures each preview line against a screenshot taken with that text
+ * hidden (the scrim stays). Called as OG_ANALYZE(png); the viewport's pixel
+ * ratio is 1, so CSS pixels are screenshot pixels.
+ */
+const OG_ANALYZE = String.raw`async (png) => {
+  const img = await __m.decode(png);
+  const out = {};
+  for (const el of document.querySelectorAll("#__og [data-og-line]")) {
+    const textLum = __m.cssLum(getComputedStyle(el).color);
+    const ratios = [];
+    for (const r of __m.textRects(el)) {
+      for (let y = Math.floor(r.top); y < Math.ceil(r.bottom); y++) {
+        for (let x = Math.floor(r.left); x < Math.ceil(r.right); x++) ratios.push(__m.ratio(textLum, img.lumAt(x, y)));
+      }
+    }
+    out[el.textContent] = __m.stats(ratios);
+  }
+  return out;
+}`;
+
+async function ogImage(cdp) {
+  await setReducedMotion(cdp, true);
+  await cdp.send("Emulation.setScrollbarsHidden", { hidden: true });
+  // The hero fills the screen below the header, so first find the header's
+  // height, then make the viewport exactly tall enough for a 630 px hero.
+  const desktop = { width: OG_WIDTH, height: 900, dpr: 1, mobile: false };
+  await setViewport(cdp, desktop);
+  await load(cdp);
+  const heroTop = await cdp.evaluate(`document.querySelector("[aria-labelledby=hero-title]").getBoundingClientRect().top`);
+  await setViewport(cdp, { ...desktop, height: Math.round(heroTop) + OG_HEIGHT });
+  await load(cdp);
+  // Reduced motion: the still is painted off screen and swapped in whole.
+  if ((await cdp.evaluate(`(${WAIT_FOR_SWAP})(0, 20000)`)) === null) throw new Error("The still frame never appeared.");
+  const hero = await cdp.evaluate(
+    `(() => { const r = document.querySelector("[aria-labelledby=hero-title]").getBoundingClientRect(); return { y: r.top, width: r.width, height: r.height }; })()`,
+  );
+  if (hero.width !== OG_WIDTH || hero.height !== OG_HEIGHT) {
+    throw new Error(`The hero is ${hero.width}×${hero.height}, not ${OG_WIDTH}×${OG_HEIGHT}: the hero's sizing has changed.`);
+  }
+
+  await cdp.evaluate(`(${OG_OVERLAY})(${JSON.stringify(OG_TEXT)})`);
+  // The preview must be in Fraunces and Inter, not a fallback font.
+  const families = await cdp.evaluate(
+    `document.fonts.ready.then(() => [...document.fonts].filter((f) => f.status === "loaded").map((f) => f.family).join(" "))`,
+  );
+  if (!/Fraunces/.test(families) || !/Inter/.test(families)) {
+    throw new Error(`Fraunces and Inter aren't both loaded (loaded: ${families || "none"}).`);
+  }
+  await sleep(300);
+
+  await cdp.evaluate(`(() => { const s = document.createElement("style"); s.id = "__og-hide"; s.textContent = "#__og [data-og-line] { color: transparent !important }"; document.head.append(s); })()`);
+  await sleep(50);
+  const behind = await screenshot(cdp);
+  await cdp.evaluate(`document.getElementById("__og-hide").remove()`);
+  const contrast = await cdp.evaluate(`(${OG_ANALYZE})(${JSON.stringify(behind)})`);
+
+  const shot = await cdp.send("Page.captureScreenshot", {
+    format: "jpeg",
+    quality: 80,
+    clip: { x: 0, y: hero.y, width: OG_WIDTH, height: OG_HEIGHT, scale: 1 },
+  });
+  const bytes = Buffer.from(shot.data, "base64");
+
+  const problems = [];
+  for (const [line, s] of Object.entries(contrast)) {
+    if (!s || s.p1 < TEXT_MIN) problems.push(`"${line}" contrast p1 ${s?.p1} is below ${TEXT_MIN}:1`);
+  }
+  if (bytes.length > OG_MAX_BYTES) problems.push(`the JPEG is ${(bytes.length / 1024).toFixed(0)} KB, over ${OG_MAX_BYTES / 1024} KB`);
+  if (problems.length) {
+    const rejected = join(OUT_DIR, "og-image-rejected.jpg");
+    writeFileSync(rejected, bytes);
+    throw new Error(`Preview image not saved (${rejected} has it): ${problems.join("; ")}.`);
+  }
+  writeFileSync(OG_IMAGE, bytes);
+  return { bytes: bytes.length, contrast };
+}
+
 /** Animation frames that ran in the next `ms` milliseconds (0 means the loop is stopped). */
 async function framesDuring(cdp, ms) {
   await cdp.evaluate(`window.__frames.splice(0)`);
@@ -1741,6 +1904,19 @@ if (args["readme-shot"]) {
     cdp.close();
   }
   process.exit(0);
+}
+if (args["og-image"]) {
+  try {
+    const { bytes, contrast } = await step("Preview image", () => ogImage(cdp));
+    for (const [line, s] of Object.entries(contrast)) console.log(`"${line}": contrast p1 ${s.p1}, min ${s.min}`);
+    console.log(`Saved ${OG_IMAGE} (${(bytes / 1024).toFixed(0)} KB)`);
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  } finally {
+    cdp.close();
+  }
+  process.exit();
 }
 const only = args.only?.split(",");
 const report = { url: args.url, date: new Date().toISOString() };
