@@ -1,6 +1,6 @@
 # System design: harrisonmin.vercel.app
 
-Date: 2026-12-05 · Reviewed at commit `dbaab18` (main, after #40) · Updated for #14 (discovery: metadata, preview image, icons, robots, sitemap)
+Date: 2026-12-05 · Reviewed at commit `dbaab18` (main, after #40) · Updated for #14 (discovery: metadata, preview image, icons, robots, sitemap) and #43 (Node version pinned)
 
 This document describes the portfolio as a system: what it is today ("as-is"), what it
 should become for v1 and the first runtime dependency ("target"), and the decisions
@@ -189,7 +189,7 @@ routes are nouns. The planned `/work/[slug]` fits that.
 | APIs and communication | Static HTML from a CDN; no runtime API | **Yes.** At 0.015 req/s nothing needs a server. |
 | Data model | TypeScript modules; written only at deploy (read:write effectively ∞) | **Yes.** It's 3 records, written by one author through PRs, and the compiler validates them. SQL or NoSQL would be over-engineering. |
 | Scaling | CDN, so horizontal by default. Rendering is done by each visitor's device, so the server-side cost of the hero is zero | **Yes** on the server side. The real scaling axis is **device speed**, handled by `StrokeBudget` (a feedback controller that sheds load: it backs off fast and recovers slowly, like TCP congestion control, but multiplicative both ways) and the DPR cap. |
-| Reliability | **Graceful paths:** no 2D context → `createPainter` returns `null` → dark hero with readable text *[verified: engine.ts:117]*; HTML readable without JS; `display: swap` fonts. **Gaps:** no error boundary (no `error.tsx`, no `global-error.tsx`) *[verified: src/app]*; no monitoring; Vercel deploys main without waiting for CI; CI and Vercel Node versions aren't pinned (no `engines`, no `.nvmrc`) *[verified: package.json]* | **Partly.** Graceful degradation is good. Failures are neither isolated nor visible. |
+| Reliability | **Graceful paths:** no 2D context → `createPainter` returns `null` → dark hero with readable text *[verified: engine.ts:117]*; HTML readable without JS; `display: swap` fonts. **Gaps:** no error boundary (no `error.tsx`, no `global-error.tsx`) *[verified: src/app]*; no monitoring; Vercel deploys main without waiting for CI | **Partly.** Graceful degradation is good. Failures are neither isolated nor visible. |
 | Async processing | Still painted in slices with `scheduler.yield()` (`MessageChannel` fallback); the loop sleeps when it isn't needed; artwork computed at build time | **Yes.** Moving the per-frame work to a Worker with `OffscreenCanvas` is not needed while the budget holds 12 ms (agree with ADR-008's deferral). |
 | Search and ranking | Since #14: title template, description, canonical, Open Graph and Twitter card with a preview image, JSON-LD Person, `robots.txt`, and `sitemap.xml` *[verified: rendered `<head>`]* | **Ranking isn't relevant** for 3 projects; what matters is a good link preview when a recruiter shares the URL (ADR-011). The sitemap adds little for one page, but it costs nothing and lists `/work/<slug>` pages from `PROJECTS` automatically once #10 adds them. |
 
@@ -216,7 +216,8 @@ routes are nouns. The planned `/work/[slug]` fits that.
     set, so lanterns added while paused would wait forever *[verified: engine.ts:351-358,
     447]*. This needs an exception inside painting to happen; it isn't observed.
 - **Deploy safety:**
-  - Pin the Node version for both CI and Vercel.
+  - Pin the Node version for both CI and Vercel. Done in #43: `.nvmrc` for CI,
+    `engines.node` for Vercel (README, "Upgrading Node").
   - Require PR branches to be up to date before merge (the ruleset's strict status
     checks are off today *[verified: gh api]*), so two separately green PRs can't merge
     into a broken main that Vercel then deploys.
@@ -347,7 +348,7 @@ painting" are counted in frames (90 and 110), so at 10 fps they take 9 s and 11 
 | Vercel outage | Site down | Accept; nothing in this repo can help |
 | Vercel quota reached (viral) | Site paused, possibly for the rest of the 30-day window | Watch usage after any share; static-host fallback is *[unknown]* with Cache Components |
 | Broken merge on main | A failed Vercel build keeps the last deploy *[inferred]*; a bad build that succeeds goes live | Strict status checks; Vercel instant rollback |
-| CI and Vercel on different Node versions | Passes one, fails the other | Pin with `engines` and `.nvmrc` |
+| CI and Vercel on different Node versions | Passes one, fails the other | Both pinned to one major: `.nvmrc` for CI, `engines.node` for Vercel. CI's `npm ci --engine-strict` fails if the two disagree |
 | Palette or layout change lowers contrast | Text unreadable in some mode or size | `measure:hero` (manual today); add a CI subset |
 | Drive file unshared or deleted | Recruiter sees a sign-in or "request access" page | After each upload, open the link in a private window (README, "Updating the resume"); ADR for the dependency. A scheduled check was rejected: see below |
 | Kp feed down, slow, stale, or malformed (future) | Default aurora; no error shown | Timeout, validation, and freshness rule above |

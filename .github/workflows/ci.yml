@@ -12,8 +12,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: lts/*
+          node-version-file: .nvmrc
           cache: npm
-      - run: npm ci
+      # --engine-strict fails the install if .nvmrc and engines.node disagree
+      # (npm only warns by default). Vercel reads engines.node, not .nvmrc.
+      - run: npm ci --engine-strict
       - run: npm run lint
       - run: npm run build

@@ -34,7 +34,8 @@ canal under the aurora, painted live in your browser one brushstroke at a time.
 
 ## Running it locally
 
-Requires Node.js 20.9+ (22+ for `measure:hero`).
+Requires Node.js 26, the version CI and Vercel use. On another version, `npm ci`
+prints an `EBADENGINE` warning but still installs.
 
 ```bash
 npm ci            # install exact versions from package-lock.json
@@ -42,6 +43,23 @@ npm run dev       # dev server at http://localhost:3000
 npm run build     # production build
 npm run lint
 ```
+
+### Upgrading Node
+
+The major version is set in two places that must match: `.nvmrc` (read by CI) and
+`engines.node` in `package.json` (read by Vercel, where it overrides the project
+setting). CI installs with `--engine-strict`, so it fails if they disagree.
+
+1. Check that Vercel
+   [offers the new LTS major](https://vercel.com/docs/functions/runtimes/node-js/node-js-versions).
+2. Install it locally, change `.nvmrc` and `engines.node`, and run `npm install` to
+   update `package-lock.json`.
+3. Open a PR and check the version in the CI and Vercel preview build logs.
+   `npm run build` prints it first, through the `prebuild` script.
+4. Set the same version in Vercel under **Settings → Build and Deployment →
+   Node.js Version**, so the setting and `engines.node` agree.
+
+Only the major is pinned. CI and Vercel each pick their own minor and patch version.
 
 ### Measuring the hero
 
