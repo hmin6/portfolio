@@ -91,12 +91,12 @@ function yieldToBrowser(): Promise<void> {
 }
 
 /** The scene pixels on a canvas of their own, so they can be drawn scaled. */
-function groundFrom({ view, pixels }: StillInput): HTMLCanvasElement | null {
+function groundFrom({ view, pixels }: StillInput): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
   canvas.width = view.sceneW;
   canvas.height = view.sceneH;
   const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
+  if (!ctx) throw new Error("Canvas 2D is not available");
   ctx.putImageData(new ImageData(pixels, view.sceneW, view.sceneH), 0, 0);
   return canvas;
 }
@@ -105,6 +105,8 @@ function groundFrom({ view, pixels }: StillInput): HTMLCanvasElement | null {
  * Paints a complete still off screen, in chunks of about SLICE_MS. Resolves
  * with the finished canvas, or null if `signal` was aborted first (a newer
  * still replaced this one, motion resumed, or the engine was destroyed).
+ * Rejects if painting fails. Null never means failure, so the engine can
+ * ignore a cancelled still without also missing a broken one.
  */
 export async function paintStill(input: StillInput, signal: AbortSignal): Promise<HTMLCanvasElement | null> {
   const { view } = input;
@@ -112,8 +114,8 @@ export async function paintStill(input: StillInput, signal: AbortSignal): Promis
   canvas.width = view.width;
   canvas.height = view.height;
   const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("Canvas 2D is not available");
   const ground = groundFrom(input);
-  if (!ctx || !ground) return null;
   // The ground: the small scene, smoothly stretched to full size. Strokes
   // shrink on edges (rooftops, window frames), so a few pixels there are
   // missed by every stroke. The live loop covers them over many seconds of

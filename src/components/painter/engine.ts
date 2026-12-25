@@ -51,8 +51,9 @@ export interface PainterOptions {
   userPaused: boolean | null;
   /**
    * Called at most once, if anything throws after setup (a frame, a resize,
-   * a button's call). The engine has already destroyed itself by then. A
-   * throw during setup isn't reported here: createPainter itself throws.
+   * a button's call, a still being painted). The engine has already
+   * destroyed itself by then. A throw during setup isn't reported here:
+   * createPainter itself throws.
    */
   onError: (error: unknown) => void;
 }
@@ -381,6 +382,16 @@ export function createPainter(el: PainterElements, options: PainterOptions): Pai
         if (job.signal.aborted || !canvas) return;
         still = null;
         showStill(canvas, stillPalette);
+      }),
+      // paintStill is async, so anything it throws, even before its first
+      // await, arrives here as a rejection instead of reaching the guard
+      // around startStill's caller. Throwing it again inside a guard of its
+      // own gives it the same ending as any other painter error.
+      guard((error: unknown) => {
+        // A still nobody is waiting for can't fail. If the cause is real,
+        // the still that replaced it will hit it too, and report it.
+        if (job.signal.aborted) return;
+        throw error;
       }),
     );
   }
