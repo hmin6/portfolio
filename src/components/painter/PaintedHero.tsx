@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useEffectEvent, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { resolvePaused, setUserPaused, usePrefersReducedMotion, useUserPaused } from "../motion";
-import { createPainter, type Painter } from "./engine";
+import type { Painter } from "./engine";
+import Painting from "./Painting";
+import PaintingBoundary from "./PaintingBoundary";
 import { MODES, type ModeId } from "./palettes";
 import { pillEdge } from "./pill";
 
@@ -24,16 +26,18 @@ interface PaintedHeroProps {
 
 /**
  * The homepage hero: a live, brush-painted canal (see engine.ts) with
- * controls for time of day, lanterns, and motion.
+ * controls for time of day, lanterns, and motion. If the painter fails, the
+ * painting and the controls that only it uses go away, leaving the text and
+ * links on the dark background.
  */
 export default function PaintedHero({ titleId, children }: PaintedHeroProps) {
   const heroRef = useRef<HTMLElement>(null);
-  const paintRef = useRef<HTMLCanvasElement>(null);
-  const lightsRef = useRef<HTMLCanvasElement>(null);
-  const weaveRef = useRef<HTMLDivElement>(null);
+  /** The running engine, set by Painting. Null before it starts and after it fails. */
   const painterRef = useRef<Painter | null>(null);
+  const pauseRef = useRef<HTMLButtonElement>(null);
 
   const [mode, setMode] = useState<ModeId>("night");
+  const [painterFailed, setPainterFailed] = useState(false);
   /**
    * The visitor's explicit choice, null until they press Pause motion. It's
    * site-wide (motion.ts), so the string dividers follow it too.
@@ -44,39 +48,16 @@ export default function PaintedHero({ titleId, children }: PaintedHeroProps) {
   // Same rule the engine uses, so the button always matches the painting.
   const paused = resolvePaused(userPaused, prefersReducedMotion);
 
-  // An Effect Event reads the latest mode and pause choice when the effect
-  // below runs, without making them dependencies. Otherwise the engine
-  // would be torn down and rebuilt on every button press.
-  const getStartOptions = useEffectEvent(() => ({ mode, userPaused }));
-
-  // Create the engine on mount; destroy it on unmount. This also runs when
-  // Next hides the page during navigation (Cache Components uses React's
-  // <Activity>, which runs effect cleanup on hide and the effect again on
-  // show), in Strict Mode's mount-unmount-mount check in development, and
-  // on Fast Refresh. destroy() leaves nothing running each time.
-  useEffect(() => {
-    const hero = heroRef.current;
-    const paint = paintRef.current;
-    const lights = lightsRef.current;
-    const weave = weaveRef.current;
-    if (!hero || !paint || !lights || !weave) return;
-
-    const painter = createPainter({ hero, paint, lights, weave }, getStartOptions());
-    painterRef.current = painter;
-    return () => {
-      painter?.destroy();
-      painterRef.current = null;
-    };
-  }, []);
-
-  // Pass later changes to the engine. These are declared after the effect
-  // above, so on mount they run after the engine exists.
-  useEffect(() => {
-    painterRef.current?.setMode(mode);
-  }, [mode]);
-  useEffect(() => {
-    painterRef.current?.setUserPaused(userPaused);
-  }, [userPaused]);
+  /**
+   * Hides the controls that need the painter. If one of them has keyboard
+   * focus (pressing Day can be what set off the failure), removing it would
+   * drop focus to the top of the page, so move focus to Pause motion first.
+   */
+  function handlePainterFail() {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused.closest("[data-needs-painter]")) pauseRef.current?.focus();
+    setPainterFailed(true);
+  }
 
   function handleHeroClick(event: MouseEvent<HTMLElement>) {
     // Clicks on buttons and links do their own thing.
@@ -115,14 +96,15 @@ export default function PaintedHero({ titleId, children }: PaintedHeroProps) {
       onClick={handleHeroClick}
       className="group/hero relative flex min-h-[min(calc(100svh_-_var(--header-h)),1100px)] flex-col justify-between gap-8 overflow-hidden bg-deep page-inset pt-[clamp(16px,3vh,28px)] pb-(--hero-pb) text-starlight"
     >
-      <canvas ref={paintRef} role="img" aria-label={description} className="absolute inset-0 block size-full" />
-      <canvas
-        ref={lightsRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 block size-full mix-blend-screen"
-      />
-      {/* The engine sets this div's background image; React must not set its style. */}
-      <div ref={weaveRef} aria-hidden="true" className="pointer-events-none absolute inset-0 opacity-50 mix-blend-overlay" />
+      <PaintingBoundary onFail={handlePainterFail}>
+        <Painting
+          heroRef={heroRef}
+          painterRef={painterRef}
+          mode={mode}
+          userPaused={userPaused}
+          description={description}
+        />
+      </PaintingBoundary>
       {/* Vignette, then a gradient that darkens the bottom of the painting. */}
       <div
         aria-hidden="true"
@@ -147,29 +129,42 @@ export default function PaintedHero({ titleId, children }: PaintedHeroProps) {
         them and dim their borders.
       */}
       <div className="relative z-10 grid grid-cols-2 gap-2.5 sm:flex sm:flex-wrap sm:justify-end">
-        <div
-          role="group"
-          aria-label="Time of day"
-          className={`col-span-2 flex rounded-full p-1 ${pillEdge}`}
-        >
-          {MODES.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              aria-pressed={m.id === mode}
-              onClick={() => setMode(m.id)}
-              className={`flex-auto sm:flex-none ${segmentStyle}`}
+        {/* Without a painter these two would do nothing, so they go away with it. */}
+        {!painterFailed && (
+          <>
+            <div
+              role="group"
+              aria-label="Time of day"
+              data-needs-painter=""
+              className={`col-span-2 flex rounded-full p-1 ${pillEdge}`}
             >
-              {m.label}
+              {MODES.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  aria-pressed={m.id === mode}
+                  onClick={() => setMode(m.id)}
+                  className={`flex-auto sm:flex-none ${segmentStyle}`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              data-needs-painter=""
+              onClick={() => painterRef.current?.floatLantern()}
+              className={chipStyle}
+            >
+              Float a lantern
             </button>
-          ))}
-        </div>
-        <button type="button" onClick={() => painterRef.current?.floatLantern()} className={chipStyle}>
-          Float a lantern
-        </button>
+          </>
+        )}
         {/*
           The label stays the same; aria-pressed (and the pressed style) shows
-          the state.
+          the state. This button stays even if the painter fails: it also
+          stops the string dividers. `col-start-2` keeps it in the right-hand
+          column on phones when it's the only one left.
 
           Before hydration React can't know about reduced motion (the server
           renders aria-pressed="false"), but CSS can. While the visitor
@@ -178,11 +173,12 @@ export default function PaintedHero({ titleId, children }: PaintedHeroProps) {
           which is already paused. After hydration aria-pressed agrees.
         */}
         <button
+          ref={pauseRef}
           type="button"
           aria-pressed={paused}
           data-follows-system={userPaused === null ? "" : undefined}
           onClick={() => setUserPaused(!paused)}
-          className={`${chipStyle} data-follows-system:motion-reduce:bg-starlight data-follows-system:motion-reduce:text-night`}
+          className={`${chipStyle} col-start-2 data-follows-system:motion-reduce:bg-starlight data-follows-system:motion-reduce:text-night`}
         >
           Pause motion
         </button>
