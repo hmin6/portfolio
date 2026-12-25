@@ -49,6 +49,12 @@ export interface PainterOptions {
    * pressed it. When null, prefers-reduced-motion decides.
    */
   userPaused: boolean | null;
+  /**
+   * Called at most once, if anything throws after setup (a frame, a resize,
+   * a button's call). The engine has already destroyed itself by then. A
+   * throw during setup isn't reported here: createPainter itself throws.
+   */
+  onError: (error: unknown) => void;
 }
 
 export interface Painter {
@@ -105,16 +111,17 @@ function maxStrokes(view: Viewport): number {
 
 /**
  * Starts painting into the given elements. Browser only: call it from an
- * effect. Returns null if the browser can't give us a 2D canvas.
+ * effect. Throws if it can't start, for example when the browser can't give
+ * us a 2D canvas, and leaves nothing running when it does.
  */
-export function createPainter(el: PainterElements, options: PainterOptions): Painter | null {
+export function createPainter(el: PainterElements, options: PainterOptions): Painter {
   const sceneCanvas = document.createElement("canvas");
   const paintCtx = el.paint.getContext("2d");
   const lightsCtx = el.lights.getContext("2d");
   // willReadFrequently: getImageData runs on this canvas every frame. The
   // hint keeps it in regular memory so reads don't wait on the GPU.
   const sceneCtx = sceneCanvas.getContext("2d", { willReadFrequently: true });
-  if (!paintCtx || !lightsCtx || !sceneCtx) return null;
+  if (!paintCtx || !lightsCtx || !sceneCtx) throw new Error("Canvas 2D is not available");
   // Grouped after the null check so the functions below see non-null types.
   const ctx = { paint: paintCtx, lights: lightsCtx, scene: sceneCtx };
 
@@ -182,6 +189,25 @@ export function createPainter(el: PainterElements, options: PainterOptions): Pai
   const listeners = new AbortController();
   const { signal } = listeners;
 
+  /**
+   * Wraps a function the browser or React calls after setup, so that if it
+   * throws, the engine stops for good instead of being woken up to throw
+   * again, and the hero hears about it. Error boundaries can't see these
+   * errors themselves: they only catch what is thrown while React renders
+   * or runs effects, not in animation frames, timers, or event handlers.
+   */
+  function guard<Args extends unknown[]>(fn: (...args: Args) => void): (...args: Args) => void {
+    return (...args) => {
+      if (destroyed) return;
+      try {
+        fn(...args);
+      } catch (error) {
+        destroy();
+        options.onError(error);
+      }
+    };
+  }
+
   function measure(): Viewport {
     const rect = el.hero.getBoundingClientRect();
     return createViewport(rect.width, rect.height, window.devicePixelRatio);
@@ -218,7 +244,6 @@ export function createPainter(el: PainterElements, options: PainterOptions): Pai
   }
 
   function resize(): void {
-    if (destroyed) return;
     const next = measure();
     // The ResizeObserver also fires once when it starts watching. Skip that
     // call (and any other no-op) so the painting isn't redrawn for nothing.
@@ -276,12 +301,11 @@ export function createPainter(el: PainterElements, options: PainterOptions): Pai
     if (destroyed || rafId !== 0 || !needsFrame()) return;
     // The time spent idle shouldn't count as animation time.
     lastTime = null;
-    rafId = requestAnimationFrame(frame);
+    rafId = requestAnimationFrame(onFrame);
   }
 
   function frame(now: number): void {
     rafId = 0;
-    if (destroyed) return;
     // Time since the previous frame, from requestAnimationFrame's own
     // timestamps only. (Mixing in performance.now() breaks this: a frame's
     // timestamp is when the frame *began*, which can be earlier than the
@@ -301,8 +325,9 @@ export function createPainter(el: PainterElements, options: PainterOptions): Pai
     paintWholeCanvas();
 
     // Keep going without wake(), so lastTime carries over to the next frame.
-    if (needsFrame()) rafId = requestAnimationFrame(frame);
+    if (needsFrame()) rafId = requestAnimationFrame(onFrame);
   }
+  const onFrame = guard(frame);
 
   /** Redraws the hidden scene and returns its pixels for the strokes. */
   function renderScene(p: Palette = palette): ImageDataArray {
@@ -351,11 +376,13 @@ export function createPainter(el: PainterElements, options: PainterOptions): Pai
     void paintStill(
       { view, layout, band: band.slice(), pixels, t },
       job.signal,
-    ).then((canvas) => {
-      if (job.signal.aborted || destroyed || !canvas) return;
-      still = null;
-      showStill(canvas, stillPalette);
-    });
+    ).then(
+      guard((canvas) => {
+        if (job.signal.aborted || !canvas) return;
+        still = null;
+        showStill(canvas, stillPalette);
+      }),
+    );
   }
 
   function cancelStill(): void {
@@ -458,10 +485,10 @@ export function createPainter(el: PainterElements, options: PainterOptions): Pai
       .matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`)
       .addEventListener(
         "change",
-        () => {
+        guard(() => {
           resize();
-          if (!destroyed) watchPixelRatio();
-        },
+          watchPixelRatio();
+        }),
         { once: true, signal },
       );
   }
@@ -471,67 +498,77 @@ export function createPainter(el: PainterElements, options: PainterOptions): Pai
     // the painting (blurring it a little more each time), so wait until the
     // size has stopped changing.
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(resize, RESIZE_DEBOUNCE_MS);
+    resizeTimer = setTimeout(guard(resize), RESIZE_DEBOUNCE_MS);
   });
-  resizeObserver.observe(el.hero);
-
   const intersectionObserver = new IntersectionObserver((entries) => {
     const latest = entries[entries.length - 1];
     if (!latest) return;
     onScreen = latest.isIntersecting;
     wake();
   });
-  intersectionObserver.observe(el.hero);
 
-  document.addEventListener(
-    "visibilitychange",
-    () => {
-      tabVisible = document.visibilityState === "visible";
-      wake();
-    },
-    { signal },
-  );
-  reducedMotion.addEventListener("change", updateRunning, { signal });
-  watchPixelRatio();
-  // A hero that starts paused (e.g. reduced motion) begins with a still.
-  if (running) wake();
-  else startStill();
+  /** Stops the loop and detaches everything. Safe to call twice. */
+  function destroy(): void {
+    if (destroyed) return;
+    destroyed = true;
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+    cancelStill();
+    clearTimeout(resizeTimer);
+    listeners.abort();
+    resizeObserver.disconnect();
+    intersectionObserver.disconnect();
+  }
+
+  // From here on, setup attaches things that outlive this call. If a later
+  // step throws, the caller never gets a Painter to destroy, so detach them
+  // here before passing the error on.
+  try {
+    resizeObserver.observe(el.hero);
+    intersectionObserver.observe(el.hero);
+    document.addEventListener(
+      "visibilitychange",
+      () => {
+        tabVisible = document.visibilityState === "visible";
+        wake();
+      },
+      { signal },
+    );
+    reducedMotion.addEventListener("change", guard(updateRunning), { signal });
+    watchPixelRatio();
+    // A hero that starts paused (e.g. reduced motion) begins with a still.
+    if (running) wake();
+    else startStill();
+  } catch (error) {
+    destroy();
+    throw error;
+  }
 
   return {
-    setMode(mode) {
+    setMode: guard((mode) => {
       if (PALETTES[mode] === target) return;
       target = PALETTES[mode];
       // While running, the palette blends as the animation plays. While
       // paused, the whole canvas is out of date, so paint a new still.
       if (running) wake();
       else startStill();
-    },
-    setUserPaused(paused) {
+    }),
+    setUserPaused: guard((paused) => {
       userPaused = paused;
       updateRunning();
-    },
-    floatLantern() {
+    }),
+    floatLantern: guard(() => {
       const { sceneW: SW, sceneH: SH, horizon: hy } = view;
       launchLantern(SW * (0.05 + Math.random() * 0.2), hy + (SH - hy) * (0.2 + Math.random() * 0.55));
-    },
-    lanternAt(clientX, clientY) {
+    }),
+    lanternAt: guard((clientX, clientY) => {
       const rect = el.hero.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
       // Page coordinates to scene pixels.
       const sx = ((clientX - rect.left) / rect.width) * view.sceneW;
       const sy = ((clientY - rect.top) / rect.height) * view.sceneH;
       if (sy > view.horizon + 2) launchLantern(sx, sy);
-    },
-    destroy() {
-      if (destroyed) return;
-      destroyed = true;
-      cancelAnimationFrame(rafId);
-      rafId = 0;
-      cancelStill();
-      clearTimeout(resizeTimer);
-      listeners.abort();
-      resizeObserver.disconnect();
-      intersectionObserver.disconnect();
-    },
+    }),
+    destroy,
   };
 }

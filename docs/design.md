@@ -1,6 +1,6 @@
 # System design: harrisonmin.vercel.app
 
-Date: 2026-12-05 · Reviewed at commit `dbaab18` (main, after #40) · Updated for #14 (discovery: metadata, preview image, icons, robots, sitemap) and #43 (Node version pinned)
+Date: 2026-12-05 · Reviewed at commit `dbaab18` (main, after #40) · Updated for #14 (discovery: metadata, preview image, icons, robots, sitemap), #43 (Node version pinned), and #44 (painter failures isolated)
 
 This document describes the portfolio as a system: what it is today ("as-is"), what it
 should become for v1 and the first runtime dependency ("target"), and the decisions
@@ -118,7 +118,8 @@ pricing pages, not in ADR-002]*):
     server actions, or middleware.
   - **Server Components:** layout, page, header, footer, Collection (with SVG artwork
     drawn from a seeded RNG, ADR-010), About.
-  - **Client Components:** three of them: `PaintedHero`, `SiteNav`, `StringDivider`
+  - **Client Components:** five of them: `PaintedHero`, `Painting` and `PaintingBoundary`
+    inside it (#44), `SiteNav`, `StringDivider`
     *[verified: `git grep "use client"`]*.
 - **Data.**
   - All content is two typed TypeScript modules compiled into the build: `SITE` and
@@ -156,7 +157,7 @@ flowchart LR
   end
   subgraph Read["Read path (every visit)"]
     B[Browser] -->|"GET / and assets, ~15 requests, ~0.4 MB"| CDN
-    B --> H[Hydrate 3 Client Components]
+    B --> H[Hydrate 5 Client Components]
     H --> P["Painter engine (main thread)"]
     P --> C1[hidden scene canvas] --> P
     P --> C2[paint + lights canvases]
@@ -189,7 +190,7 @@ routes are nouns. The planned `/work/[slug]` fits that.
 | APIs and communication | Static HTML from a CDN; no runtime API | **Yes.** At 0.015 req/s nothing needs a server. |
 | Data model | TypeScript modules; written only at deploy (read:write effectively ∞) | **Yes.** It's 3 records, written by one author through PRs, and the compiler validates them. SQL or NoSQL would be over-engineering. |
 | Scaling | CDN, so horizontal by default. Rendering is done by each visitor's device, so the server-side cost of the hero is zero | **Yes** on the server side. The real scaling axis is **device speed**, handled by `StrokeBudget` (a feedback controller that sheds load: it backs off fast and recovers slowly, like TCP congestion control, but multiplicative both ways) and the DPR cap. |
-| Reliability | **Graceful paths:** no 2D context → `createPainter` returns `null` → dark hero with readable text *[verified: engine.ts:117]*; HTML readable without JS; `display: swap` fonts. **Gaps:** no error boundary (no `error.tsx`, no `global-error.tsx`) *[verified: src/app]*; no monitoring; Vercel deploys main without waiting for CI | **Partly.** Graceful degradation is good. Failures are neither isolated nor visible. |
+| Reliability | **Graceful paths:** any painter failure, including no 2D context → `PaintingBoundary` → dark hero with working text and links (#44) *[verified: forced throws in the production build]*; HTML readable without JS; `display: swap` fonts. **Gaps:** a rejected still isn't handled (#45); no page-level `error.tsx` or `global-error.tsx` *[verified: src/app]*; no monitoring; Vercel deploys main without waiting for CI | **Partly.** Painter failures are isolated. No failure is visible to me: a caught one is only written to the visitor's own console. |
 | Async processing | Still painted in slices with `scheduler.yield()` (`MessageChannel` fallback); the loop sleeps when it isn't needed; artwork computed at build time | **Yes.** Moving the per-frame work to a Worker with `OffscreenCanvas` is not needed while the budget holds 12 ms (agree with ADR-008's deferral). |
 | Search and ranking | Since #14: title template, description, canonical, Open Graph and Twitter card with a preview image, JSON-LD Person, `robots.txt`, and `sitemap.xml` *[verified: rendered `<head>`]* | **Ranking isn't relevant** for 3 projects; what matters is a good link preview when a recruiter shares the URL (ADR-011). The sitemap adds little for one page, but it costs nothing and lists `/work/<slug>` pages from `PROJECTS` automatically once #10 adds them. |
 
@@ -209,12 +210,12 @@ routes are nouns. The planned `/work/[slug]` fits that.
   - Each page is ≈ 20–50 KB of HTML *[inferred]*. That adds no meaningful load.
 - **Custom 404** (`not-found.tsx`, #16): static, links back to Work and home.
 - **Error isolation:**
-  - Wrap the painting (not the text or links) in an error boundary, and catch failures
-    in the painter's setup, so a painter bug falls back to today's dark hero instead of
-    taking down the page.
+  - Wrap the painting (not the text or links) in an error boundary, so a painter bug
+    falls back to the dark hero instead of taking down the page. Done in #44, for setup
+    and for everything the engine runs later except a rejected still (next item).
   - Catch a failed still in `startStill`. Today a rejected `paintStill` leaves `still`
-    set, so lanterns added while paused would wait forever *[verified: engine.ts:351-358,
-    447]*. This needs an exception inside painting to happen; it isn't observed.
+    set, so lanterns added while paused would wait forever *[verified: engine.ts, `startStill`
+    and `launchLantern`]*. This needs an exception inside painting to happen; it isn't observed.
 - **Deploy safety:**
   - Pin the Node version for both CI and Vercel. Done in #43: `.nvmrc` for CI,
     `engines.node` for Vercel (README, "Upgrading Node").
@@ -324,26 +325,27 @@ JS cost under ADR-001.
 
 ## Bottlenecks and failures
 
-**Weakest link: an exception in the painter's setup.** It's the most complex code, it
-runs on devices nobody has tested, and it has no error boundary. A throw inside the
-mount effect would most likely replace the whole page with Next's client error screen,
-taking the Resume link with it *[inferred from React's error semantics; not
-reproduced]*. With no monitoring, nobody would know.
+**Weakest link until #44: an exception in the painter.** It's the most complex code, and
+it runs on devices nobody has tested. Before #44, a throw during setup replaced the whole
+page with Next's "This page couldn't load" screen, taking the Resume link with it. So did
+a mode change while paused and a pause during the opening reveal, since both run in React
+effects *[verified: forced throws in the production build, #44]*. Now only the painting
+is lost. With no monitoring, nobody would know that it was.
 
 **Capacity bottleneck:** Vercel's 1M edge requests a month, at ≈ 66,000 first visits.
 **Performance bottleneck:** the main thread on low-end phones. At the 300-stroke floor,
 the budget is saturated, and the scene render, `getImageData`, and glow layer aren't
-timed by the budget *[verified: engine.ts:322-328]*. The opening reveal and "finished
+timed by the budget *[verified: engine.ts, `paintWholeCanvas`]*. The opening reveal and "finished
 painting" are counted in frames (90 and 110), so at 10 fps they take 9 s and 11 s.
 
 | If this breaks | What happens | What we do |
 |---|---|---|
-| Painter throws during setup | Whole page errors *[inferred]* | Error boundary around the painting; fall back to the dark hero |
-| Painter throws mid-frame | The loop stops; the painting freezes; the page works | Acceptable. Visible only if monitoring is added |
+| Painter throws during setup | Dark hero; text, links, and Pause motion work; the time-of-day and lantern controls are hidden *[verified: #44]* | Done in #44. No retry button: reloading the page is the retry |
+| Painter throws later (a frame, resize, mode change, pause, or lantern) | The engine destroys itself; same dark hero *[verified: #44]* | Done in #44. The last frame isn't kept: it can be half painted, and a resize would leave the text over a stretched painting whose contrast was never measured |
 | A painted still fails | Lanterns added while paused never appear | Catch the failure, clear `still`, flush pending lanterns |
 | Slow device (10×) | Budget falls from 1,100 to its 300 floor in ≈ 16 frames; lower fps; reveal stretches | Accept; consider time-based reveal and filled thresholds; add a perf smoke run |
 | Large screen memory | The effective DPR is min(devicePixelRatio, 1.5) *[verified: layout.ts `MAX_DPR`]*. At 2560×1440, one canvas is ≈ 15 MB at DPR 1 (2560 × 1440 × 4 B) and ≈ 33 MB on a high-DPI screen at the 1.5 cap (3840 × 2160 × 4 B), the worst case. At the peak there are 4 such canvases (2 visible, +1 copy during a resize, +1 still): ≈ 59 MB at DPR 1, ≈ 133 MB at the cap. Caching two more stills (#27) adds ≈ 30 MB or ≈ 66 MB | Size #27 with both figures; any DPR above 1.5 costs the same as 1.5 |
-| No 2D context | Dark hero, readable text | Already handled *[verified]* |
+| No 2D context | Same dark hero, by the same path *[verified: #44]* | Done in #44 |
 | JavaScript fails to load | Text, links, and inline nav work; hero is dark; buttons do nothing | Accept |
 | Vercel outage | Site down | Accept; nothing in this repo can help |
 | Vercel quota reached (viral) | Site paused, possibly for the rest of the 30-day window | Watch usage after any share; static-host fallback is *[unknown]* with Cache Components |
